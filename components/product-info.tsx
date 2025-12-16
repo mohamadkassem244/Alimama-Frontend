@@ -1,12 +1,11 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, useMemo } from "react"
 import { Button } from "@/components/ui/button"
 import { useCart } from "@/lib/cart-context"
-import { Store, Truck, Package, MapPin, ShoppingBag, Heart, Video } from "lucide-react"
+import { Store, Truck, Package, MapPin, ShoppingBag, Heart, Video, ChevronDown } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { Label } from "@/components/ui/label"
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { TranslatedText } from "./translated-text"
 import type { ProductDetailResponse, ProductVariant } from "@/services/product-service"
 
@@ -16,10 +15,23 @@ interface ProductInfoProps {
   onVariantChange?: (variant: ProductVariant | null) => void
 }
 
+// Helper function to parse variant props_names
+function parseVariantProps(propsNames: string): Record<string, string> {
+  return propsNames.split(";").reduce((acc, prop) => {
+    const [key, value] = prop.split(":")
+    if (key && value) {
+      acc[key.trim()] = value.trim()
+    }
+    return acc
+  }, {} as Record<string, string>)
+}
+
 export function ProductInfo({ productData, variants = [], onVariantChange }: ProductInfoProps) {
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(
     variants.length > 0 ? variants[0] : null,
   )
+  const [selectedPrimary, setSelectedPrimary] = useState<string | null>(null)
+  const [selectedSecondary, setSelectedSecondary] = useState<string | null>(null)
   const [quantity, setQuantity] = useState(1)
   const { addToCart } = useCart()
   const router = useRouter()
@@ -28,6 +40,125 @@ export function ProductInfo({ productData, variants = [], onVariantChange }: Pro
   const tieredPricing = productData.raw_data?.tiered_price_info
   const shopInfo = productData.raw_data?.shop_info
   const deliveryInfo = productData.raw_data?.delivery_info
+
+  // Parse variants to extract variant properties dynamically
+  const { primaryProperty, secondaryProperty, primaryValues, secondaryValues, primaryImageMap } = useMemo(() => {
+    if (variants.length === 0) {
+      return {
+        primaryProperty: null,
+        secondaryProperty: null,
+        primaryValues: [],
+        secondaryValues: [],
+        primaryImageMap: new Map<string, string>(),
+      }
+    }
+
+    // Get all property keys from the first variant to understand the structure
+    const firstVariantProps = parseVariantProps(variants[0].props_names)
+    const propertyKeys = Object.keys(firstVariantProps)
+
+    // Determine primary and secondary properties
+    // Primary is usually the first property (often Color)
+    // Secondary is the second property (could be Size, Model, etc.)
+    const primaryKey = propertyKeys[0] || null
+    const secondaryKey = propertyKeys[1] || null
+
+    const primarySet = new Set<string>()
+    const secondarySet = new Set<string>()
+    const primaryImageMap = new Map<string, string>()
+
+    variants.forEach((variant) => {
+      const props = parseVariantProps(variant.props_names)
+
+      if (primaryKey) {
+        const primaryValue = props[primaryKey] || ""
+        if (primaryValue) {
+          primarySet.add(primaryValue)
+          // Store image for primary value (usually color)
+          if (!primaryImageMap.has(primaryValue) && variant.variant_image) {
+            primaryImageMap.set(primaryValue, variant.variant_image)
+          }
+        }
+      }
+
+      if (secondaryKey) {
+        const secondaryValue = props[secondaryKey] || ""
+        if (secondaryValue) {
+          secondarySet.add(secondaryValue)
+        }
+      }
+    })
+
+    // Sort secondary values intelligently
+    const sortedSecondary = Array.from(secondarySet).sort((a, b) => {
+      // Try to sort sizes first
+      const sizeOrder = ["S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "XXL", "XXXL", "XXXXL"]
+      const aIndex = sizeOrder.indexOf(a)
+      const bIndex = sizeOrder.indexOf(b)
+      if (aIndex !== -1 && bIndex !== -1) return aIndex - bIndex
+      if (aIndex !== -1) return -1
+      if (bIndex !== -1) return 1
+      // For iPhone models, try to sort by number
+      const aMatch = a.match(/(\d+)/)
+      const bMatch = b.match(/(\d+)/)
+      if (aMatch && bMatch) {
+        const aNum = parseInt(aMatch[1])
+        const bNum = parseInt(bMatch[1])
+        if (aNum !== bNum) return aNum - bNum
+      }
+      return a.localeCompare(b)
+    })
+
+    return {
+      primaryProperty: primaryKey,
+      secondaryProperty: secondaryKey,
+      primaryValues: Array.from(primarySet),
+      secondaryValues: sortedSecondary,
+      primaryImageMap,
+    }
+  }, [variants])
+
+  // Initialize selected primary and secondary from first variant
+  useEffect(() => {
+    if (variants.length > 0 && !selectedPrimary && primaryProperty) {
+      const firstVariant = variants[0]
+      const props = parseVariantProps(firstVariant.props_names)
+
+      setSelectedPrimary(props[primaryProperty] || primaryValues[0] || null)
+      
+      // Only set secondary if it exists
+      if (secondaryProperty && !selectedSecondary) {
+        setSelectedSecondary(props[secondaryProperty] || secondaryValues[0] || null)
+      }
+    }
+  }, [variants, primaryProperty, secondaryProperty, primaryValues, secondaryValues, selectedPrimary, selectedSecondary])
+
+  // Find variant based on selected primary and secondary
+  useEffect(() => {
+    if (selectedPrimary && primaryProperty) {
+      let matchingVariant: ProductVariant | undefined
+
+      if (selectedSecondary && secondaryProperty) {
+        // Match both primary and secondary
+        matchingVariant = variants.find((variant) => {
+          const props = parseVariantProps(variant.props_names)
+          return (
+            props[primaryProperty] === selectedPrimary && props[secondaryProperty] === selectedSecondary
+          )
+        })
+      } else {
+        // Match only primary (when there's no secondary property)
+        matchingVariant = variants.find((variant) => {
+          const props = parseVariantProps(variant.props_names)
+          return props[primaryProperty] === selectedPrimary
+        })
+      }
+
+      if (matchingVariant) {
+        setSelectedVariant(matchingVariant)
+      }
+    }
+  }, [selectedPrimary, selectedSecondary, primaryProperty, secondaryProperty, variants])
 
   useEffect(() => {
     onVariantChange?.(selectedVariant)
@@ -162,57 +293,117 @@ export function ProductInfo({ productData, variants = [], onVariantChange }: Pro
         </div>
       )}
 
-      {variants.length > 0 && (
+      {variants.length > 0 && primaryProperty && (
         <div className="space-y-4 border-t pt-6">
-          <div>
-            <Label className="text-base font-semibold mb-3 block">Select Variant</Label>
-            <RadioGroup
-              value={selectedVariant?.id.toString() || ""}
-              onValueChange={(value) => {
-                const variant = variants.find((v) => v.id.toString() === value)
-                setSelectedVariant(variant || null)
-              }}
-            >
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {variants.map((variant) => (
-                  <div key={variant.id} className="relative">
-                    <RadioGroupItem
-                      value={variant.id.toString()}
-                      id={`variant-${variant.id}`}
-                      className="peer sr-only"
-                    />
-                    <Label
-                      htmlFor={`variant-${variant.id}`}
-                      className="flex flex-col items-center gap-2 p-3 border rounded-lg cursor-pointer peer-data-[state=checked]:border-primary peer-data-[state=checked]:ring-2 peer-data-[state=checked]:ring-primary hover:border-primary transition-all"
+          {/* Primary Property Selection (usually Color) */}
+          {primaryValues.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <Label className="text-base font-semibold">
+                  {primaryProperty}: {selectedPrimary || `Select ${primaryProperty}`}
+                </Label>
+                <ChevronDown className="h-4 w-4 text-muted-foreground" />
+              </div>
+              <div className="flex gap-2 flex-wrap">
+                {primaryValues.map((value) => {
+                  const valueImage = primaryImageMap.get(value)
+                  const isSelected = selectedPrimary === value
+                  return (
+                    <button
+                      key={value}
+                      onClick={() => {
+                        setSelectedPrimary(value)
+                        // If current secondary doesn't exist for this primary, select first available secondary
+                        if (secondaryProperty) {
+                          const primaryVariants = variants.filter((v) => {
+                            const props = parseVariantProps(v.props_names)
+                            return props[primaryProperty] === value
+                          })
+                          const availableSecondary = primaryVariants.map((v) => {
+                            const props = parseVariantProps(v.props_names)
+                            return props[secondaryProperty]
+                          })
+                          if (selectedSecondary && !availableSecondary.includes(selectedSecondary)) {
+                            setSelectedSecondary(availableSecondary[0] || null)
+                          }
+                        }
+                      }}
+                      className={`relative w-16 h-16 rounded-lg border-2 overflow-hidden transition-all ${
+                        isSelected
+                          ? "border-primary ring-2 ring-primary ring-offset-2"
+                          : "border-gray-300 hover:border-primary"
+                      }`}
                     >
-                      {variant.variant_image && (
+                      {valueImage ? (
                         <img
-                          src={variant.variant_image || "/placeholder.svg"}
-                          alt={variant.variant_name}
-                          className="h-16 w-16 object-cover rounded"
+                          src={valueImage}
+                          alt={value}
+                          className="w-full h-full object-cover"
                           crossOrigin="anonymous"
                           referrerPolicy="no-referrer"
                           loading="lazy"
                         />
-                      )}
-                      <div className="text-center">
-                        <div className="text-sm font-medium">{variant.variant_name}</div>
-                        <div className="text-xs text-primary font-semibold mt-1">
-                          {productData.currency} {Number.parseFloat(variant.sale_price).toFixed(2)}
+                      ) : (
+                        <div className="w-full h-full bg-muted flex items-center justify-center text-xs text-center px-1">
+                          {value}
                         </div>
-                        <div className="text-xs text-muted-foreground">Stock: {variant.stock.toLocaleString()}</div>
-                      </div>
-                    </Label>
-                    {variant.stock <= 0 && (
-                      <div className="absolute inset-0 bg-background/80 rounded-lg flex items-center justify-center">
-                        <span className="text-xs font-medium text-destructive">Out of Stock</span>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                      )}
+                    </button>
+                  )
+                })}
               </div>
-            </RadioGroup>
-          </div>
+            </div>
+          )}
+
+          {/* Secondary Property Selection (could be Size, Model, etc.) */}
+          {secondaryValues.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <Label className="text-base font-semibold">
+                  {secondaryProperty}: {selectedSecondary || `Select ${secondaryProperty}`}
+                </Label>
+                <ChevronDown className="h-4 w-4 text-muted-foreground" />
+              </div>
+              <div className="flex gap-2 flex-wrap max-h-48 overflow-y-auto">
+                {secondaryValues.map((value) => {
+                  // Check if this secondary value is available for selected primary
+                  const isAvailable = selectedPrimary && secondaryProperty
+                    ? variants.some((v) => {
+                        const props = parseVariantProps(v.props_names)
+                        return (
+                          props[primaryProperty] === selectedPrimary &&
+                          props[secondaryProperty] === value &&
+                          v.stock > 0
+                        )
+                      })
+                    : secondaryProperty
+                      ? variants.some((v) => {
+                          const props = parseVariantProps(v.props_names)
+                          return props[secondaryProperty] === value && v.stock > 0
+                        })
+                      : true
+
+                  const isSelected = selectedSecondary === value
+                  return (
+                    <button
+                      key={value}
+                      onClick={() => setSelectedSecondary(value)}
+                      disabled={!isAvailable}
+                      className={`px-4 py-2 rounded-full border-2 text-sm font-medium transition-all whitespace-nowrap ${
+                        isSelected
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : isAvailable
+                            ? "border-gray-300 hover:border-primary hover:bg-primary/5"
+                            : "border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed"
+                      }`}
+                    >
+                      {value}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
